@@ -19,6 +19,18 @@ const ORDER_STATUSES = [
   "Cancelled",
 ];
 
+const EMPTY_MEAL = {
+  name: "",
+  category: "High Protein",
+  description: "",
+  price: "",
+  calories: "",
+  protein: "",
+  carbs: "",
+  fats: "",
+  image_emoji: "🥗",
+};
+
 export default function App() {
   const [user, setUser] = useState(null);
   const [authMode, setAuthMode] = useState("login"); // login | register
@@ -30,21 +42,18 @@ export default function App() {
   const [cart, setCart] = useState([]);
   const [orders, setOrders] = useState([]);
   const [adminOrders, setAdminOrders] = useState([]);
+  const [adminStats, setAdminStats] = useState({
+    total_revenue: 0,
+    total_orders: 0,
+    active_orders: 0,
+    total_meals: 0,
+  });
+  const [orderFilter, setOrderFilter] = useState("All");
+  const [editingMealId, setEditingMealId] = useState(null);
   const [view, setView] = useState("menu"); // menu | orders | admin
   const [address, setAddress] = useState("");
   const [message, setMessage] = useState("");
-
-  const [newMeal, setNewMeal] = useState({
-    name: "",
-    category: "High Protein",
-    description: "",
-    price: "",
-    calories: "",
-    protein: "",
-    carbs: "",
-    fats: "",
-    image_emoji: "🥗",
-  });
+  const [newMeal, setNewMeal] = useState(EMPTY_MEAL);
 
   // Load meals whenever category changes
   useEffect(() => {
@@ -62,7 +71,7 @@ export default function App() {
       .catch(() => setMessage("Could not load meals. Make sure backend is running."));
   };
 
-  // Load user orders or admin orders when switching views
+  // Load user orders or admin dashboard when switching views
   useEffect(() => {
     if (!user) return;
     if (view === "orders") fetchOrders();
@@ -81,11 +90,18 @@ export default function App() {
 
   const fetchAdminOrders = async () => {
     try {
-      const res = await fetch(`${API_URL}/admin/orders`);
-      const data = await res.json();
-      setAdminOrders(Array.isArray(data) ? data : []);
+      const [ordersRes, statsRes] = await Promise.all([
+        fetch(`${API_URL}/admin/orders`),
+        fetch(`${API_URL}/admin/stats`),
+      ]);
+      const ordersData = await ordersRes.json();
+      const statsData = await statsRes.json();
+      setAdminOrders(Array.isArray(ordersData) ? ordersData : []);
+      if (statsData && typeof statsData.total_revenue === "number") {
+        setAdminStats(statsData);
+      }
     } catch {
-      setMessage("Could not load admin orders.");
+      setMessage("Could not load admin dashboard.");
     }
   };
 
@@ -124,6 +140,7 @@ export default function App() {
 
   // --- CART ---
   const addToCart = (meal) => {
+    if (meal.is_available === 0) return;
     setCart((prev) => {
       const existing = prev.find((item) => item.id === meal.id);
       if (existing) {
@@ -189,7 +206,7 @@ export default function App() {
     }
   };
 
-  const handleAddMeal = async (e) => {
+  const handleAddOrUpdateMeal = async (e) => {
     e.preventDefault();
     const payload = {
       ...newMeal,
@@ -199,26 +216,65 @@ export default function App() {
       carbs: Number(newMeal.carbs),
       fats: Number(newMeal.fats),
     };
-    const res = await fetch(`${API_URL}/admin/meals`, {
-      method: "POST",
+    const url = editingMealId
+      ? `${API_URL}/admin/meals/${editingMealId}`
+      : `${API_URL}/admin/meals`;
+    const method = editingMealId ? "PATCH" : "POST";
+
+    const res = await fetch(url, {
+      method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     if (res.ok) {
-      setMessage(`Added "${newMeal.name}" to the menu!`);
-      setNewMeal({
-        name: "",
-        category: "High Protein",
-        description: "",
-        price: "",
-        calories: "",
-        protein: "",
-        carbs: "",
-        fats: "",
-        image_emoji: "🥗",
-      });
+      setMessage(
+        editingMealId
+          ? `Updated "${newMeal.name}"!`
+          : `Added "${newMeal.name}" to the menu!`
+      );
+      setEditingMealId(null);
+      setNewMeal(EMPTY_MEAL);
+      fetchMeals();
+      fetchAdminOrders();
+    }
+  };
+
+  const handleToggleAvailability = async (meal) => {
+    const nextVal = meal.is_available === 0 ? 1 : 0;
+    const res = await fetch(`${API_URL}/admin/meals/${meal.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ is_available: nextVal }),
+    });
+    if (res.ok) {
+      setMessage(`"${meal.name}" marked as ${nextVal ? "In Stock" : "Sold Out"}.`);
       fetchMeals();
     }
+  };
+
+  const handleDeleteMeal = async (meal) => {
+    if (!window.confirm(`Delete "${meal.name}" from the menu?`)) return;
+    const res = await fetch(`${API_URL}/admin/meals/${meal.id}`, { method: "DELETE" });
+    if (res.ok) {
+      setMessage(`Deleted "${meal.name}".`);
+      fetchMeals();
+      fetchAdminOrders();
+    }
+  };
+
+  const startEditMeal = (meal) => {
+    setEditingMealId(meal.id);
+    setNewMeal({
+      name: meal.name,
+      category: meal.category,
+      description: meal.description,
+      price: meal.price,
+      calories: meal.calories,
+      protein: meal.protein,
+      carbs: meal.carbs,
+      fats: meal.fats,
+      image_emoji: meal.image_emoji,
+    });
   };
 
   // --- LOGIN / REGISTER SCREEN ---
@@ -489,59 +545,65 @@ export default function App() {
 
               {/* Meals Grid */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: "18px" }}>
-                {meals.map((meal) => (
-                  <div
-                    key={meal.id}
-                    style={{
-                      background: "#ffffff",
-                      borderRadius: "16px",
-                      padding: "18px",
-                      border: "1px solid #e2e8f0",
-                      display: "flex",
-                      flexDirection: "column",
-                      justifyContent: "space-between",
-                    }}
-                  >
-                    <div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-                        <span style={{ fontSize: "34px" }}>{meal.image_emoji}</span>
-                        <span style={{ background: "#ecfdf5", color: "#059669", fontSize: "11px", fontWeight: "700", padding: "4px 10px", borderRadius: "999px" }}>
-                          {meal.category}
-                        </span>
-                      </div>
-                      <h3 style={{ fontSize: "16px", fontWeight: "700", margin: "0 0 6px" }}>{meal.name}</h3>
-                      <p style={{ fontSize: "13px", color: "#64748b", margin: "0 0 14px", lineHeight: 1.45 }}>
-                        {meal.description}
-                      </p>
+                {meals.map((meal) => {
+                  const soldOut = meal.is_available === 0;
+                  return (
+                    <div
+                      key={meal.id}
+                      style={{
+                        background: "#ffffff",
+                        borderRadius: "16px",
+                        padding: "18px",
+                        border: "1px solid #e2e8f0",
+                        display: "flex",
+                        flexDirection: "column",
+                        justifyContent: "space-between",
+                        opacity: soldOut ? 0.65 : 1,
+                      }}
+                    >
+                      <div>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+                          <span style={{ fontSize: "34px" }}>{meal.image_emoji}</span>
+                          <span style={{ background: soldOut ? "#fee2e2" : "#ecfdf5", color: soldOut ? "#b91c1c" : "#059669", fontSize: "11px", fontWeight: "700", padding: "4px 10px", borderRadius: "999px" }}>
+                            {soldOut ? "Sold Out" : meal.category}
+                          </span>
+                        </div>
+                        <h3 style={{ fontSize: "16px", fontWeight: "700", margin: "0 0 6px" }}>{meal.name}</h3>
+                        <p style={{ fontSize: "13px", color: "#64748b", margin: "0 0 14px", lineHeight: 1.45 }}>
+                          {meal.description}
+                        </p>
 
-                      {/* Macro Badges */}
-                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "16px" }}>
-                        <span style={macroBadge}>{meal.calories} kcal</span>
-                        <span style={{ ...macroBadge, background: "#dbeafe", color: "#1d4ed8" }}>P: {meal.protein}g</span>
-                        <span style={macroBadge}>C: {meal.carbs}g</span>
-                        <span style={macroBadge}>F: {meal.fats}g</span>
+                        {/* Macro Badges */}
+                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "16px" }}>
+                          <span style={macroBadge}>{meal.calories} kcal</span>
+                          <span style={{ ...macroBadge, background: "#dbeafe", color: "#1d4ed8" }}>P: {meal.protein}g</span>
+                          <span style={macroBadge}>C: {meal.carbs}g</span>
+                          <span style={macroBadge}>F: {meal.fats}g</span>
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "1px solid #f1f5f9", paddingTop: "12px" }}>
+                        <span style={{ fontSize: "18px", fontWeight: "800" }}>₹{meal.price}</span>
+                        <button
+                          disabled={soldOut}
+                          onClick={() => addToCart(meal)}
+                          style={{
+                            background: soldOut ? "#cbd5e1" : "#0f172a",
+                            color: "#ffffff",
+                            border: "none",
+                            padding: "8px 16px",
+                            borderRadius: "8px",
+                            fontSize: "13px",
+                            fontWeight: "600",
+                            cursor: soldOut ? "not-allowed" : "pointer",
+                          }}
+                        >
+                          {soldOut ? "Sold Out" : "+ Add"}
+                        </button>
                       </div>
                     </div>
-
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "1px solid #f1f5f9", paddingTop: "12px" }}>
-                      <span style={{ fontSize: "18px", fontWeight: "800" }}>₹{meal.price}</span>
-                      <button
-                        onClick={() => addToCart(meal)}
-                        style={{
-                          background: "#0f172a",
-                          color: "#ffffff",
-                          border: "none",
-                          padding: "8px 16px",
-                          borderRadius: "8px",
-                          fontSize: "13px",
-                          fontWeight: "600",
-                        }}
-                      >
-                        + Add
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -665,160 +727,208 @@ export default function App() {
         )}
 
         {view === "admin" && (
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 360px", gap: "24px", alignItems: "start" }}>
-            {/* Incoming Orders Management */}
-            <div>
-              <h1 style={{ fontSize: "26px", fontWeight: "800", margin: "0 0 6px" }}>
-                Kitchen Orders ({adminOrders.length})
-              </h1>
-              <p style={{ color: "#64748b", fontSize: "14px", margin: "0 0 18px" }}>
-                Update live delivery status for all incoming customer orders.
-              </p>
-
-              {adminOrders.length === 0 ? (
-                <p style={{ color: "#64748b" }}>No orders yet.</p>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-                  {adminOrders.map((order) => (
-                    <div
-                      key={order.id}
-                      style={{
-                        background: "#ffffff",
-                        border: "1px solid #e2e8f0",
-                        borderRadius: "14px",
-                        padding: "16px 18px",
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        flexWrap: "wrap",
-                        gap: "12px",
-                      }}
-                    >
-                      <div>
-                        <div style={{ fontSize: "15px", fontWeight: "700" }}>
-                          #{order.id} — {order.items_summary}
-                        </div>
-                        <div style={{ fontSize: "12px", color: "#64748b", marginTop: "4px" }}>
-                          👤 {order.user_email} • 📍 {order.address} • ₹{order.total_price}
-                        </div>
-                      </div>
-                      <select
-                        value={order.status}
-                        onChange={(e) => updateOrderStatus(order.id, e.target.value)}
-                        style={{
-                          padding: "8px 12px",
-                          borderRadius: "8px",
-                          border: "1px solid #cbd5e1",
-                          fontSize: "13px",
-                          fontWeight: "600",
-                          background: "#f8fafc",
-                        }}
-                      >
-                        {ORDER_STATUSES.map((st) => (
-                          <option key={st} value={st}>
-                            {st}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
+          <div>
+            {/* Stats Cards */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "14px", marginBottom: "24px" }}>
+              {[
+                { label: "Total Revenue", value: `₹${adminStats.total_revenue}` },
+                { label: "Active Orders", value: adminStats.active_orders },
+                { label: "Total Orders", value: adminStats.total_orders },
+                { label: "Menu Items", value: adminStats.total_meals },
+              ].map((stat) => (
+                <div key={stat.label} style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "14px", padding: "16px 18px" }}>
+                  <div style={{ fontSize: "12px", color: "#64748b", fontWeight: "600" }}>{stat.label}</div>
+                  <div style={{ fontSize: "24px", fontWeight: "800", color: "#065f46", marginTop: "4px" }}>{stat.value}</div>
                 </div>
-              )}
+              ))}
             </div>
 
-            {/* Add New Healthy Meal Form */}
-            <div
-              style={{
-                background: "#ffffff",
-                borderRadius: "16px",
-                padding: "20px",
-                border: "1px solid #e2e8f0",
-              }}
-            >
-              <h2 style={{ fontSize: "18px", fontWeight: "800", margin: "0 0 14px" }}>
-                Add New Healthy Meal
-              </h2>
-              <form onSubmit={handleAddMeal} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                <input
-                  required
-                  placeholder="Meal Name (e.g. Grilled Salmon Bowl)"
-                  value={newMeal.name}
-                  onChange={(e) => setNewMeal({ ...newMeal, name: e.target.value })}
-                  style={inputStyle}
-                />
-                <select
-                  value={newMeal.category}
-                  onChange={(e) => setNewMeal({ ...newMeal, category: e.target.value })}
-                  style={inputStyle}
-                >
-                  {CATEGORIES.filter((c) => c.id !== "All").map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.label}
-                    </option>
-                  ))}
-                </select>
-                <textarea
-                  required
-                  placeholder="Short description..."
-                  value={newMeal.description}
-                  onChange={(e) => setNewMeal({ ...newMeal, description: e.target.value })}
-                  rows={2}
-                  style={{ ...inputStyle, resize: "none" }}
-                />
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                  <input
-                    required
-                    type="number"
-                    placeholder="Price (₹)"
-                    value={newMeal.price}
-                    onChange={(e) => setNewMeal({ ...newMeal, price: e.target.value })}
-                    style={inputStyle}
-                  />
-                  <input
-                    placeholder="Emoji (e.g. 🐟)"
-                    value={newMeal.image_emoji}
-                    onChange={(e) => setNewMeal({ ...newMeal, image_emoji: e.target.value })}
-                    style={inputStyle}
-                  />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 360px", gap: "24px", alignItems: "start" }}>
+              {/* Left: Orders + Menu Management */}
+              <div style={{ display: "flex", flexDirection: "column", gap: "28px" }}>
+                {/* Orders Section */}
+                <div>
+                  <h1 style={{ fontSize: "24px", fontWeight: "800", margin: "0 0 10px" }}>
+                    Kitchen Orders ({adminOrders.length})
+                  </h1>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "14px" }}>
+                    {["All", ...ORDER_STATUSES].map((st) => (
+                      <button
+                        key={st}
+                        onClick={() => setOrderFilter(st)}
+                        style={{
+                          padding: "6px 12px",
+                          borderRadius: "999px",
+                          border: orderFilter === st ? "none" : "1px solid #cbd5e1",
+                          background: orderFilter === st ? "#059669" : "#ffffff",
+                          color: orderFilter === st ? "#ffffff" : "#334155",
+                          fontSize: "12px",
+                          fontWeight: "600",
+                        }}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+
+                  {adminOrders.filter((o) => orderFilter === "All" || o.status === orderFilter).length === 0 ? (
+                    <p style={{ color: "#64748b", fontSize: "14px" }}>No orders in this status.</p>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                      {adminOrders
+                        .filter((o) => orderFilter === "All" || o.status === orderFilter)
+                        .map((order) => (
+                          <div
+                            key={order.id}
+                            style={{
+                              background: "#ffffff",
+                              border: "1px solid #e2e8f0",
+                              borderRadius: "14px",
+                              padding: "16px 18px",
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              flexWrap: "wrap",
+                              gap: "12px",
+                            }}
+                          >
+                            <div>
+                              <div style={{ fontSize: "15px", fontWeight: "700" }}>
+                                #{order.id} — {order.items_summary}
+                              </div>
+                              <div style={{ fontSize: "12px", color: "#64748b", marginTop: "4px" }}>
+                                👤 {order.user_email} • 📍 {order.address} • ₹{order.total_price}
+                              </div>
+                            </div>
+                            <select
+                              value={order.status}
+                              onChange={(e) => updateOrderStatus(order.id, e.target.value)}
+                              style={{
+                                padding: "8px 12px",
+                                borderRadius: "8px",
+                                border: "1px solid #cbd5e1",
+                                fontSize: "13px",
+                                fontWeight: "600",
+                                background: "#f8fafc",
+                              }}
+                            >
+                              {ORDER_STATUSES.map((st) => (
+                                <option key={st} value={st}>{st}</option>
+                              ))}
+                            </select>
+                          </div>
+                        ))}
+                    </div>
+                  )}
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                  <input
-                    required
-                    type="number"
-                    placeholder="Calories"
-                    value={newMeal.calories}
-                    onChange={(e) => setNewMeal({ ...newMeal, calories: e.target.value })}
-                    style={inputStyle}
-                  />
-                  <input
-                    required
-                    type="number"
-                    placeholder="Protein (g)"
-                    value={newMeal.protein}
-                    onChange={(e) => setNewMeal({ ...newMeal, protein: e.target.value })}
-                    style={inputStyle}
-                  />
-                  <input
-                    required
-                    type="number"
-                    placeholder="Carbs (g)"
-                    value={newMeal.carbs}
-                    onChange={(e) => setNewMeal({ ...newMeal, carbs: e.target.value })}
-                    style={inputStyle}
-                  />
-                  <input
-                    required
-                    type="number"
-                    placeholder="Fats (g)"
-                    value={newMeal.fats}
-                    onChange={(e) => setNewMeal({ ...newMeal, fats: e.target.value })}
-                    style={inputStyle}
-                  />
+
+                {/* Manage Existing Meals */}
+                <div>
+                  <h2 style={{ fontSize: "20px", fontWeight: "800", margin: "0 0 12px" }}>
+                    Manage Menu ({meals.length})
+                  </h2>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                    {meals.map((meal) => {
+                      const inStock = meal.is_available !== 0;
+                      return (
+                        <div
+                          key={meal.id}
+                          style={{
+                            background: "#ffffff",
+                            border: "1px solid #e2e8f0",
+                            borderRadius: "12px",
+                            padding: "12px 16px",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "10px",
+                            opacity: inStock ? 1 : 0.65,
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontSize: "14px", fontWeight: "700" }}>
+                              {meal.image_emoji} {meal.name} — ₹{meal.price}
+                            </div>
+                            <div style={{ fontSize: "12px", color: "#64748b" }}>
+                              {meal.category} • {meal.calories} kcal • {meal.protein}g P
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", gap: "6px" }}>
+                            <button
+                              onClick={() => handleToggleAvailability(meal)}
+                              style={{
+                                background: inStock ? "#ecfdf5" : "#fee2e2",
+                                color: inStock ? "#059669" : "#b91c1c",
+                                border: "none",
+                                padding: "6px 10px",
+                                borderRadius: "6px",
+                                fontSize: "12px",
+                                fontWeight: "700",
+                              }}
+                            >
+                              {inStock ? "In Stock" : "Sold Out"}
+                            </button>
+                            <button
+                              onClick={() => startEditMeal(meal)}
+                              style={{ background: "#f1f5f9", border: "none", padding: "6px 10px", borderRadius: "6px", fontSize: "12px", fontWeight: "600" }}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              onClick={() => handleDeleteMeal(meal)}
+                              style={{ background: "#fee2e2", color: "#b91c1c", border: "none", padding: "6px 10px", borderRadius: "6px", fontSize: "12px", fontWeight: "600" }}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-                <button type="submit" style={{ ...primaryBtnStyle, marginTop: "6px" }}>
-                  + Add Meal to Menu
-                </button>
-              </form>
+              </div>
+
+              {/* Right: Add / Edit Meal Form */}
+              <div style={{ background: "#ffffff", borderRadius: "16px", padding: "20px", border: "1px solid #e2e8f0", position: "sticky", top: "80px" }}>
+                <h2 style={{ fontSize: "18px", fontWeight: "800", margin: "0 0 14px" }}>
+                  {editingMealId ? "Edit Meal" : "Add New Healthy Meal"}
+                </h2>
+                <form onSubmit={handleAddOrUpdateMeal} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  <input required placeholder="Meal Name" value={newMeal.name} onChange={(e) => setNewMeal({ ...newMeal, name: e.target.value })} style={inputStyle} />
+                  <select value={newMeal.category} onChange={(e) => setNewMeal({ ...newMeal, category: e.target.value })} style={inputStyle}>
+                    {CATEGORIES.filter((c) => c.id !== "All").map((cat) => (
+                      <option key={cat.id} value={cat.id}>{cat.label}</option>
+                    ))}
+                  </select>
+                  <textarea required placeholder="Short description..." value={newMeal.description} onChange={(e) => setNewMeal({ ...newMeal, description: e.target.value })} rows={2} style={{ ...inputStyle, resize: "none" }} />
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                    <input required type="number" placeholder="Price (₹)" value={newMeal.price} onChange={(e) => setNewMeal({ ...newMeal, price: e.target.value })} style={inputStyle} />
+                    <input placeholder="Emoji (e.g. 🐟)" value={newMeal.image_emoji} onChange={(e) => setNewMeal({ ...newMeal, image_emoji: e.target.value })} style={inputStyle} />
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                    <input required type="number" placeholder="Calories" value={newMeal.calories} onChange={(e) => setNewMeal({ ...newMeal, calories: e.target.value })} style={inputStyle} />
+                    <input required type="number" placeholder="Protein (g)" value={newMeal.protein} onChange={(e) => setNewMeal({ ...newMeal, protein: e.target.value })} style={inputStyle} />
+                    <input required type="number" placeholder="Carbs (g)" value={newMeal.carbs} onChange={(e) => setNewMeal({ ...newMeal, carbs: e.target.value })} style={inputStyle} />
+                    <input required type="number" placeholder="Fats (g)" value={newMeal.fats} onChange={(e) => setNewMeal({ ...newMeal, fats: e.target.value })} style={inputStyle} />
+                  </div>
+                  <button type="submit" style={{ ...primaryBtnStyle, marginTop: "6px" }}>
+                    {editingMealId ? "Save Changes" : "+ Add Meal to Menu"}
+                  </button>
+                  {editingMealId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingMealId(null);
+                        setNewMeal(EMPTY_MEAL);
+                      }}
+                      style={{ background: "#f1f5f9", border: "none", padding: "10px", borderRadius: "10px", fontSize: "13px", fontWeight: "600" }}
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </form>
+              </div>
             </div>
           </div>
         )}
